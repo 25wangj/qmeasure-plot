@@ -1,0 +1,45 @@
+Metadata-Version: 2.4
+Name: qmeasure-plot
+Version: 0.1.0
+Summary: Plotly-based visualization helpers for MeasureIt sweep datasets.
+Author: qmeasure-plot contributors
+License: MIT
+Classifier: Development Status :: 2 - Pre-Alpha
+Classifier: Intended Audience :: Science/Research
+Classifier: License :: OSI Approved :: MIT License
+Classifier: Programming Language :: Python
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Topic :: Scientific/Engineering
+Requires-Python: >=3.10
+Description-Content-Type: text/markdown
+Requires-Dist: typing-extensions>=4.9.0
+Provides-Extra: plotly
+Requires-Dist: plotly>=5.20; extra == "plotly"
+Provides-Extra: test
+Requires-Dist: pytest>=8.0; extra == "test"
+Requires-Dist: pytest-cov>=5.0; extra == "test"
+
+# qmeasure-plot
+
+Experimental, standalone plotting helpers for [MeasureIt](https://github.com/wangs/MeasureIt) datasets. The initial focus is on parsing the structured sweep metadata stored on each QCoDeS dataset and exposing a clean, reusable API for notebooks or future dashboards.
+
+## Status
+
+This repository currently contains the package skeleton, metadata parser, lightweight dataset adapters, and Plotly helpers for:
+- Time-series (Sweep0D)
+- 1D sweeps with bidirectional splitting (Sweep1D)
+- 2D heatmaps (Sweep2D)
+- Simultaneous sweeps rendered as measured-vs-set matrices (SimulSweep)
+- Queue utilities to stitch together multiple runs (subplot dashboards + manifest helpers)
+- Optional metadata annotations + shared styling theme for consistent figures
+
+Queue/2D queue views and exporters will land in future milestones (see `TODO-qmeasure-plot.md`).
+
+## Local development
+
+```bash
+uv pip sync  # or pip install -e .[plotly,test]
+pytest
+```

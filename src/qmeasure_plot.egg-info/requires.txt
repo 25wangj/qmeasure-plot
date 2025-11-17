@@ -1,0 +1,8 @@
+typing-extensions>=4.9.0
+
+[plotly]
+plotly>=5.20
+
+[test]
+pytest>=8.0
+pytest-cov>=5.0
