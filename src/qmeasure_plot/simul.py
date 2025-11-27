@@ -1,9 +1,9 @@
 """Plotting helpers for SimulSweep datasets."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
-from ._plotly import require_graph_objects, require_make_subplots
+from plotly import graph_objects as go
 from ._shared import (
     ensure_context,
     extract_axis,
@@ -13,11 +13,23 @@ from ._shared import (
     resolve_measured_keys,
 )
 from .core import MetadataError, SweepType, axis_dataset_key
+from .options import (
+    resolve_axis_numbers,
+    resolve_axis_titles,
+    resolve_plot_title,
+    resolve_show_legends,
+)
 from .styles import (
-    add_subplot_dividers,
     apply_figure_size,
     apply_standard_layout,
     attach_metadata_annotation,
+    set_figure_extent,
+    bottom_padding,
+    top_padding,
+    right_padding,
+    left_padding,
+    DEFAULT_FIG_WIDTH,
+    DEFAULT_FIG_HEIGHT,
 )
 
 SIMUL_COLORS = [
@@ -38,11 +50,15 @@ def plot_matrix(
     *,
     figure=None,
     title: str | None = None,
-    show_legend: bool = False,
+    show_legends: bool | Sequence[bool] | None = True,
     show_metadata: bool = False,
-    size: tuple[int | float, int | float] | list[int | float] | None = None,
-) -> object:
-    """Render a grid of scatter plots (measured params vs set params)."""
+    size: Sequence[int | float] = (DEFAULT_FIG_WIDTH, DEFAULT_FIG_HEIGHT),
+    axis_titles: bool | dict | list | None = True,
+    axis_numbers: bool | dict | list | None = True,
+    plot_titles: bool | list | None = True,
+    start_index: int = 0,
+) -> list[object]:
+    """Render scatter plots (measured params vs set params)."""
 
     ctx = ensure_context(source, SweepType.SIMUL)
     axes = list(ctx.metadata.axes)
@@ -51,23 +67,31 @@ def plot_matrix(
 
     measured_keys = resolve_measured_keys(ctx, measured_params)
 
-    rows = len(measured_keys)
-    cols = len(axes)
+    total_plots = len(measured_keys) * len(axes)
+    if figure is not None and total_plots != 1:
+        raise ValueError("figure can only be supplied when rendering a single plot")
 
-    make_subplots = require_make_subplots()
-    fig = figure or make_subplots(
-        rows=rows,
-        cols=cols,
-        shared_xaxes=False,
-        shared_yaxes=False,
-        subplot_titles=_make_subplot_titles(measured_keys, axes),
-    )
-    go = require_graph_objects()
-    annotations = list(getattr(fig.layout, "annotations", []) or [])
-    for row_idx, meas in enumerate(measured_keys, start=1):
+    axis_count = len(axes)
+    figures: list[object] = []
+    fig_index = start_index
+    for row_idx, meas in enumerate(measured_keys):
         entry = get_entry(ctx.parameter_data, meas)
         y_values = extract_series(entry, meas)
-        for col_idx, axis in enumerate(axes, start=1):
+        for col_idx, axis in enumerate(axes):
+            fig = figure if len(figures) == 0 and figure is not None else go.Figure()
+
+            defaults = {"x": _axis_label(axis), "y": pretty_label(meas)}
+            axes_keys = tuple(defaults.keys())
+            axis_title_map = resolve_axis_titles(axis_titles, defaults, index=fig_index)
+            axis_numbers_map = resolve_axis_numbers(axis_numbers, axes_keys, index=fig_index)
+            default_title = title or f"{pretty_label(meas)} vs {_axis_label(axis)}"
+            fig_title, show_plot_title = resolve_plot_title(
+                plot_titles, default_title, fig_index
+            )
+            show_axis_titles = any(axis_title_map.values())
+            show_axis_numbers = any(axis_numbers_map.values())
+            show_legend = resolve_show_legends(show_legends, index=fig_index)
+        
             axis_key = axis_dataset_key(axis)
             if axis_key is None:
                 raise MetadataError("Unable to derive dataset key for simul axis")
@@ -78,41 +102,51 @@ def plot_matrix(
                 raise MetadataError(
                     f"Axis '{axis_key}' not stored in dataset for parameter '{meas}'"
                 )
-            color = SIMUL_COLORS[((row_idx - 1) * cols + (col_idx - 1)) % len(SIMUL_COLORS)]
+            color = SIMUL_COLORS[((row_idx) * axis_count + col_idx) % len(SIMUL_COLORS)]
             trace = go.Scatter(
                 x=x_values,
                 y=y_values,
                 mode="lines+markers",
                 name=f"{pretty_label(meas)} vs {_axis_label(axis)}",
-                showlegend=False,
+                showlegend=show_legend,
                 marker={"color": color},
                 line={"color": color},
             )
-            fig.add_trace(trace, row=row_idx, col=col_idx)
-            fig.update_xaxes(title_text=_axis_label(axis), row=row_idx, col=col_idx)
-            annotations.append(
-                _cell_legend_annotation(
-                    row_idx, col_idx, rows, cols, meas, axis, color
-                )
+            fig.add_trace(trace)
+
+            apply_figure_size(fig, size=size)
+            apply_standard_layout(
+                fig,
+                title=fig_title,
+                xaxis_title=axis_title_map.get("x"),
+                yaxis_title=axis_title_map.get("y"),
+                legend_title=None,
+                show_axis_titles=show_axis_titles,
+                show_axis_numbers=show_axis_numbers,
+                show_plot_title=show_plot_title,
+                xaxis_numbers=axis_numbers_map.get("x", True),
+                yaxis_numbers=axis_numbers_map.get("y", True),
+                show_legend=show_legend,
             )
-        fig.update_yaxes(title_text=pretty_label(meas), row=row_idx, col=1)
+            if show_metadata:
+                attach_metadata_annotation(fig, ctx)
+            x_has_title = bool(axis_title_map.get("x"))
+            x_has_numbers = axis_numbers_map.get("x", True)
+            y_has_title = bool(axis_title_map.get("y"))
+            y_has_numbers = axis_numbers_map.get("y", True)
+            legend_pad = getattr(fig, "_legend_padding", 0.0)
+            top_pad = top_padding(show_plot_title and bool(fig_title)) + legend_pad
+            set_figure_extent(
+                fig,
+                pad_bottom=bottom_padding(x_has_title, x_has_numbers),
+                pad_left=left_padding(y_has_title, y_has_numbers),
+                pad_top=top_pad,
+                pad_right=right_padding()
+            )
+            figures.append(fig)
+            fig_index += 1
 
-    apply_standard_layout(fig, title=title or "Simultaneous sweep matrix")
-    add_subplot_dividers(fig, rows, cols)
-    apply_figure_size(fig, rows=rows, cols=cols, size=size)
-    if annotations:
-        fig.update_layout(annotations=annotations)
-    if show_metadata:
-        attach_metadata_annotation(fig, ctx)
-    return fig
-
-
-def _make_subplot_titles(measured_keys: list[str], axes: list) -> list[str]:
-    titles: list[str] = []
-    for meas in measured_keys:
-        for axis in axes:
-            titles.append(f"{pretty_label(meas)} vs {_axis_label(axis)}")
-    return titles
+    return figures
 
 
 def _axis_label(axis) -> str:
@@ -120,40 +154,6 @@ def _axis_label(axis) -> str:
     if axis.instrument:
         return f"{axis.instrument.name} {base}"
     return base
-
-
-def _cell_legend_annotation(row, col, rows, cols, meas, axis, color):
-    x0 = (col - 1) / cols
-    x1 = col / cols
-    y0 = 1 - row / rows
-    y1 = 1 - (row - 1) / rows
-    width = (x1 - x0) * 0.92
-    height = (y1 - y0) * 0.08
-    text = (
-        f"<span style='display:inline-flex;align-items:center;'>"
-        f"<span style='display:inline-block;width:8px;height:8px;"
-        f"background:{color};border-radius:2px;margin-right:4px;'></span>"
-        f"{pretty_label(meas)}</span><br>"
-        f"<span style='display:inline-flex;align-items:center;'>"
-        f"<span style='display:inline-block;width:20px;height:2px;"
-        f"background:{color};margin-right:4px;'></span>"
-        f"{_axis_label(axis)}</span>"
-    )
-    return {
-        "text": text,
-        "showarrow": False,
-        "xref": "paper",
-        "yref": "paper",
-        "x": x0 + width / 2 + (x1 - x0) * 0.04,
-        "y": y1 - height / 2 - (y1 - y0) * 0.02,
-        "xanchor": "center",
-        "yanchor": "middle",
-        "font": {"size": 10, "color": "#111827"},
-        "align": "left",
-        "bgcolor": "rgba(255,255,255,0.9)",
-        "bordercolor": "#d1d5db",
-        "borderwidth": 1,
-    }
 
 
 def _axis_series_from_dataset(ctx, axis_key: str):

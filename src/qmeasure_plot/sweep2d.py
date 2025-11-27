@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from ._plotly import require_graph_objects, require_make_subplots
+from plotly import graph_objects as go
 from ._shared import (
     ensure_context,
     extract_axis,
@@ -13,7 +13,29 @@ from ._shared import (
     resolve_measured_keys,
 )
 from .core import MetadataError, SweepType, axis_dataset_key
-from .styles import add_subplot_dividers, apply_figure_size, apply_standard_layout, attach_metadata_annotation
+from .options import (
+    resolve_axis_numbers,
+    resolve_axis_titles,
+    resolve_plot_title,
+    resolve_show_legends,
+)
+from .styles import (
+    DEFAULT_FONT,
+    DEFAULT_FIG_WIDTH,
+    DEFAULT_FIG_HEIGHT,
+    COLORBAR_LABEL_NAME,
+    apply_figure_size,
+    apply_standard_layout,
+    attach_metadata_annotation,
+    set_figure_extent,
+    bottom_padding,
+    top_padding,
+    right_padding,
+    left_padding,
+)
+
+_COLORBAR_GAP_PX = 0.05 * DEFAULT_FIG_WIDTH
+_COLORBAR_LABEL_SHIFT_PX = 0.03 * DEFAULT_FIG_WIDTH
 
 
 def plot_heatmap(
@@ -24,13 +46,16 @@ def plot_heatmap(
     title: str | None = None,
     colorscale: str | Sequence = "Viridis",
     show_metadata: bool = False,
-    columns: int | None = None,
-    size: tuple[int | float, int | float] | list[int | float] | None = None,
-) -> object:
+    size: Sequence[int | float] = (DEFAULT_FIG_WIDTH, DEFAULT_FIG_HEIGHT),
+    axis_titles: bool | dict | list | None = True,
+    axis_numbers: bool | dict | list | None = True,
+    plot_titles: bool | list | None = True,
+    show_legends: bool | Sequence[bool] | None = True,
+    start_index: int = 0,
+) -> list[object]:
     """Render heatmaps for all followed parameters in a Sweep2D dataset."""
 
     ctx = ensure_context(source, SweepType.SWEEP_2D)
-    go = require_graph_objects()
 
     inner_axis = ctx.metadata.axis("inner")
     outer_axis = ctx.metadata.axis("outer")
@@ -46,22 +71,13 @@ def plot_heatmap(
     if not resolved:
         raise MetadataError("Sweep2D dataset does not expose measured parameters")
 
-    cols = columns or len(resolved)
-    rows = (len(resolved) + cols - 1) // cols
-    make_subplots = require_make_subplots()
-    fig = figure or make_subplots(
-        rows=rows,
-        cols=cols,
-        shared_xaxes=False,
-        shared_yaxes=False,
-        subplot_titles=[pretty_label(key) for key in resolved],
-    )
+    if figure is not None and len(resolved) != 1:
+        raise ValueError("figure can only be supplied when plotting a single parameter")
 
-    existing_annotations = list(getattr(fig.layout, "annotations", []) or [])
-
-    layout_json = fig.to_plotly_json().get("layout", {})
-
+    figures: list[object] = []
     for idx, key in enumerate(resolved):
+        fig = figure if idx == 0 and figure is not None else go.Figure()
+
         entry = get_entry(ctx.parameter_data, key)
         inner_pts = extract_axis(entry, inner_key) or _axis_series_from_dataset(
             ctx, inner_key
@@ -74,42 +90,42 @@ def plot_heatmap(
             raise MetadataError(
                 f"Sweep2D dataset missing axis arrays in parameter data for {key}"
             )
-        xs, ys, grid = _reshape_heatmap(signal, inner_pts, outer_pts, inner_axis, outer_axis)
-        row = idx // cols + 1
-        col = idx % cols + 1
-        xaxis_name = f"xaxis{idx+1}"
-        yaxis_name = f"yaxis{idx+1}"
-        if hasattr(fig, "get_subplot"):
-            try:
-                raw_x, raw_y = fig.get_subplot(row, col)
-                xaxis_name = _coerce_axis_name(raw_x, xaxis_name)
-                yaxis_name = _coerce_axis_name(raw_y, yaxis_name)
-            except Exception:
-                pass
-        x_layout = layout_json.get(xaxis_name, {})
-        y_layout = layout_json.get(yaxis_name, {})
-        x_domain = tuple(x_layout.get("domain", ((col - 1) / cols, col / cols)))
-        y_domain = tuple(y_layout.get("domain", (1 - row / rows, 1 - (row - 1) / rows)))
-
-        row_height = y_domain[1] - y_domain[0]
-        col_width = x_domain[1] - x_domain[0]
-        title_font_size = min(12, row_height * 200)
-        pad = max(col_width * 0.02, 0.01)
-        colorbar_x = max(
-            x_domain[0] + pad, x_domain[1] - pad
+        xs, ys, grid = _reshape_heatmap(
+            signal, inner_pts, outer_pts, inner_axis, outer_axis
         )
-        orientation = "right"
-        colorbar_x = min(x_domain[1] + pad, 0.98)
-        tick_position = "outside right"
+        defaults = {
+            "x": _axis_label(inner_axis),
+            "y": _axis_label(outer_axis),
+            "z": pretty_label(key),
+        }
+        axes = tuple(defaults.keys())
+        figure_index = start_index + idx
+        axis_title_map = resolve_axis_titles(axis_titles, defaults, index=figure_index)
+        axis_numbers_map = resolve_axis_numbers(axis_numbers, axes, index=figure_index)
+        z_title = axis_title_map.get("z")
+        z_numbers = axis_numbers_map.get("z", True)
+        show_legend = resolve_show_legends(show_legends, index=figure_index)
+        show_colorbar = bool(z_title) or z_numbers
+        colorbar_label = z_title if z_title else None
+        colorbar_x = 1.02
+        label_offset = 0.0
+        width_px = _figure_width(size)
+        if show_colorbar and colorbar_label:
+            gap = _COLORBAR_GAP_PX / width_px
+            colorbar_x = 1.0 + gap
+            label_offset = -(_COLORBAR_LABEL_SHIFT_PX / width_px)
         colorbar = {
-            "x": colorbar_x,
-            "xanchor": orientation,
-            "len": row_height * 0.85,
-            "y": y_domain[0] + row_height / 2,
-            "yanchor": "middle",
+            "len": 0.85,
             "thickness": 12,
             "outlinewidth": 0,
-            "ticklabelposition": tick_position,
+            "ticklabelposition": "outside right",
+            "showticklabels": z_numbers,
+            "x": colorbar_x,
+            "tickfont": {
+                "size": 12,
+                "family": DEFAULT_FONT["family"],
+                "color": DEFAULT_FONT["color"],
+            },
         }
         fig.add_trace(
             go.Heatmap(
@@ -117,48 +133,56 @@ def plot_heatmap(
                 y=ys,
                 z=grid,
                 colorscale=colorscale,
-                colorbar=colorbar,
-                showscale=True,
-            ),
-            row=row,
-            col=col,
+                showscale=show_colorbar,
+                colorbar=colorbar if show_colorbar else None,
+            )
         )
-        fig.update_xaxes(title_text=_axis_label(inner_axis), row=row, col=col)
-        fig.update_yaxes(title_text=_axis_label(outer_axis), row=row, col=col)
-        label_x = (
-            colorbar_x + pad if orientation == "left" else colorbar_x - pad
-        )
-        existing_annotations.append(
-            {
-                "text": pretty_label(key),
-                "textangle": -90,
-                "showarrow": False,
-                "x": label_x,
-                "xref": "paper",
-                "y": colorbar["y"],
-                "yref": "paper",
-                "font": {"size": title_font_size},
-                "align": "center",
-            }
-        )
+        if show_colorbar and colorbar_label:
+            _add_colorbar_label(fig, colorbar, colorbar_label, label_offset)
+        default_title = title or f"{pretty_label(key)} heatmap"
+        fig_title, show_plot_title = resolve_plot_title(plot_titles, default_title, figure_index)
+        show_axis_titles = any(axis_title_map.get(axis) for axis in ("x", "y"))
+        show_axis_numbers = any(axis_numbers_map.get(axis, True) for axis in ("x", "y"))
 
-    apply_standard_layout(
-        fig,
-        title=title or _default_title(inner_axis, outer_axis),
-        xaxis_title=_axis_label(inner_axis),
-        yaxis_title=_axis_label(outer_axis),
-    )
-    margin = {}
-    if fig.layout.margin:
-        margin = fig.layout.margin.to_plotly_json()
-    margin["r"] = max(margin.get("r", 30), 120)
-    fig.update_layout(margin=margin)
-    fig.update_layout(annotations=existing_annotations)
-    add_subplot_dividers(fig, rows, cols)
-    apply_figure_size(fig, rows=rows, cols=cols, size=size)
-    if show_metadata:
-        attach_metadata_annotation(fig, ctx)
-    return fig
+        apply_figure_size(fig, size=size)
+        apply_standard_layout(
+            fig,
+            title=fig_title,
+            xaxis_title=axis_title_map.get("x"),
+            yaxis_title=axis_title_map.get("y"),
+            legend_title=None,
+            show_axis_titles=show_axis_titles,
+            show_axis_numbers=show_axis_numbers,
+            show_plot_title=show_plot_title,
+            xaxis_numbers=axis_numbers_map.get("x", True),
+            yaxis_numbers=axis_numbers_map.get("y", True),
+            show_legend=show_legend,
+        )
+        if show_metadata:
+            attach_metadata_annotation(fig, ctx)
+        extent_x1 = 1.0
+        if show_colorbar:
+            extent_x1 = max(extent_x1, colorbar_x)
+            if colorbar_label and label_offset:
+                label_x = colorbar_x + label_offset
+                extent_x1 = max(extent_x1, label_x)
+        x_has_title = bool(axis_title_map.get("x"))
+        x_has_numbers = axis_numbers_map.get("x", True)
+        y_has_title = bool(axis_title_map.get("y"))
+        y_has_numbers = axis_numbers_map.get("y", True)
+        legend_pad = getattr(fig, "_legend_padding", 0.0)
+        top_pad = top_padding(show_plot_title and bool(fig_title)) + legend_pad
+        set_figure_extent(
+            fig,
+            x1=extent_x1,
+            pad_bottom=bottom_padding(x_has_title, x_has_numbers),
+            pad_left=left_padding(y_has_title, y_has_numbers),
+            pad_top=top_pad,
+            pad_right=right_padding(z_title, z_numbers),
+        )
+        figures.append(fig)
+
+    return figures
 
 
 def _reshape_heatmap(
@@ -186,9 +210,6 @@ def _axis_label(axis) -> str:
     return base
 
 
-def _default_title(inner_axis, outer_axis) -> str:
-    return f"Heatmap: {_axis_label(inner_axis)} vs {_axis_label(outer_axis)}"
-
 def _axis_series_from_dataset(ctx, axis_key: str | None):
     if not axis_key:
         return None
@@ -198,13 +219,31 @@ def _axis_series_from_dataset(ctx, axis_key: str | None):
     return None
 
 
-def _coerce_axis_name(value, fallback: str) -> str:
-    if isinstance(value, str):
-        return value
-    name = getattr(value, "name", None)
-    if isinstance(name, str):
-        return name
-    return fallback
+def _figure_width(size) -> float:
+    try:
+        width = float(size[0])
+    except (TypeError, ValueError, IndexError):
+        return DEFAULT_FIG_WIDTH
+    return width if width > 0 else DEFAULT_FIG_WIDTH
+
+
+def _add_colorbar_label(fig, colorbar: dict, text: str, offset: float):
+    annotation = {
+        "text": text,
+        "textangle": -90,
+        "x": colorbar.get("x", 1.02) + offset,
+        "y": colorbar.get("y", 0.5),
+        "xref": "paper",
+        "yref": "paper",
+        "showarrow": False,
+        "font": {"size": 14, "family": DEFAULT_FONT["family"], "color": DEFAULT_FONT["color"]},
+        "name": COLORBAR_LABEL_NAME,
+        "xanchor": "left",
+        "yanchor": "middle",
+    }
+    annotations = list(getattr(fig.layout, "annotations", []) or [])
+    annotations.append(annotation)
+    fig.update_layout(annotations=annotations)
 
 
 def _resolve_measured_keys(ctx, measured_params):

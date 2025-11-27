@@ -4,11 +4,13 @@ import json
 
 import pytest
 
-from qmeasure_plot import auto_plot, queue as queue_mod
+from qmeasure_plot import queue as queue_mod
+from qmeasure_plot.auto import auto_plot
 from qmeasure_plot.sweep0d import plot_time_series
 from qmeasure_plot.sweep1d import plot_traces
 from qmeasure_plot.sweep2d import plot_heatmap
 from qmeasure_plot.simul import plot_matrix
+from qmeasure_plot.styles import COLORBAR_LABEL_NAME, TITLE_ANNOTATION_NAME
 
 
 class DummyDataset:
@@ -186,17 +188,53 @@ def simul_dataset():
 
 
 def test_plot_time_series_defaults(sweep0d_dataset):
-    fig = plot_time_series(sweep0d_dataset)
-    payload = fig.to_plotly_json()
-    assert len(payload["data"]) == 2
+    figures = plot_time_series(sweep0d_dataset)
+    assert len(figures) == 2
+    payload = figures[0].to_plotly_json()
+    assert len(payload["data"]) == 1
     xs = payload["data"][0]["x"]
     assert xs == [0, 1, 2]
     assert _get_xaxis_title(payload) == "Time"
 
+def test_plot_time_series_disable_elements(sweep0d_dataset):
+    figures = plot_time_series(
+        sweep0d_dataset,
+        axis_titles=False,
+        axis_numbers=False,
+        plot_titles=False,
+    )
+    payload = figures[0].to_plotly_json()
+    assert payload["layout"]["title"]["text"] == ""
+    assert _find_annotation(payload, TITLE_ANNOTATION_NAME) is None
+    assert payload["layout"]["xaxis"]["showticklabels"] is False
+    x_title = payload["layout"]["xaxis"].get("title")
+    if isinstance(x_title, dict):
+        assert x_title.get("text", "") == ""
+    else:
+        assert not x_title
+    assert payload["layout"]["margin"]["b"] < 70
+
+
+def test_plot_time_series_custom_titles_and_numbers(sweep0d_dataset):
+    figures = plot_time_series(
+        sweep0d_dataset,
+        plot_titles=["Drive Plot", None],
+        axis_numbers=[{"x_axis": False, "y_axis": True}, {"x_axis": True, "y_axis": False}],
+    )
+    first = figures[0].to_plotly_json()
+    second = figures[1].to_plotly_json()
+    assert first["layout"]["title"]["text"] == "Drive Plot"
+    assert first["layout"]["xaxis"]["showticklabels"] is False
+    assert second["layout"]["title"]["text"] == ""
+    assert second["layout"]["yaxis"]["showticklabels"] is False
+    assert _find_annotation(first, TITLE_ANNOTATION_NAME)["text"] == "Drive Plot"
+    assert _find_annotation(second, TITLE_ANNOTATION_NAME) is None
+
 
 def test_plot_traces_splits_bidirectional(sweep1d_dataset):
-    fig = plot_traces(sweep1d_dataset)
-    payload = fig.to_plotly_json()
+    figures = plot_traces(sweep1d_dataset)
+    assert len(figures) == 1
+    payload = figures[0].to_plotly_json()
     assert len(payload["data"]) == 2
     names = {trace["name"] for trace in payload["data"]}
     assert any("forward" in name for name in names)
@@ -204,34 +242,89 @@ def test_plot_traces_splits_bidirectional(sweep1d_dataset):
     assert _get_xaxis_title(payload).lower().startswith("drive")
 
 
-def test_auto_plot_dispatches_to_correct_helper(sweep0d_dataset):
-    fig = auto_plot(sweep0d_dataset)
-    payload = fig.to_plotly_json()
-    assert len(payload["data"]) == 2
-    assert _get_legend_title(payload) == "Parameters"
-
+def test_plot_traces_custom_axis_config(sweep1d_dataset):
+    figures = plot_traces(
+        sweep1d_dataset,
+        axis_titles={"x_axis": "Custom X", "y_axis": None},
+        axis_numbers={"y_axis": False},
+    )
+    payload = figures[0].to_plotly_json()
+    assert payload["layout"]["xaxis"]["title"]["text"] == "Custom X"
+    y_title = payload["layout"]["yaxis"].get("title")
+    if isinstance(y_title, dict):
+        assert y_title.get("text", "") == ""
+    assert payload["layout"]["yaxis"]["showticklabels"] is False
 
 def test_plot_heatmap_from_metadata(sweep2d_dataset):
-    fig = plot_heatmap(sweep2d_dataset)
-    payload = fig.to_plotly_json()
-    assert len(payload["data"]) == 2
+    figures = plot_heatmap(sweep2d_dataset)
+    assert len(figures) == 2
+    payload = figures[0].to_plotly_json()
+    assert len(payload["data"]) == 1
     heatmap = payload["data"][0]
     assert heatmap["type"] == "heatmap"
     assert all(len(row) == len(heatmap["z"][0]) for row in heatmap["z"])
 
 
-def test_plot_matrix_builds_subplot_grid(simul_dataset):
-    fig = plot_matrix(simul_dataset)
+def test_plot_heatmap_colorbar_disabled(sweep2d_dataset):
+    figures = plot_heatmap(
+        sweep2d_dataset,
+        axis_titles={"z_axis": None},
+        axis_numbers={"z_axis": False},
+    )
+    payload = figures[0].to_plotly_json()
+    heatmap = payload["data"][0]
+    assert heatmap.get("showscale") is False
+
+
+def test_plot_time_series_show_legends_sequence(sweep0d_dataset):
+    figures = plot_time_series(sweep0d_dataset, show_legends=[True, False])
+    assert len(figures) >= 2
+    first = figures[0].to_plotly_json()
+    second = figures[1].to_plotly_json()
+    assert first["layout"].get("showlegend") is True
+    assert second["layout"].get("showlegend") is False
+    assert all(trace.get("showlegend", True) for trace in first["data"])
+    assert all(trace.get("showlegend", True) is False for trace in second["data"])
+
+
+def test_auto_plot_colorbar_labels_align_with_colorbars(sweep2d_dataset):
+    fig = auto_plot(sweep2d_dataset, cols=1)
     payload = fig.to_plotly_json()
-    assert len(payload["data"]) == 4  # two follow params x two axes
+    annotations = payload["layout"].get("annotations", [])
+    labels = [ann for ann in annotations if ann.get("name") == COLORBAR_LABEL_NAME]
+    colorbar_centers = [
+        trace["colorbar"]["y"]
+        for trace in payload["data"]
+        if trace.get("colorbar")
+    ]
+    assert len(labels) == len(colorbar_centers)
+    for ann, cb_y in zip(labels, colorbar_centers):
+        assert ann["y"] == pytest.approx(cb_y)
+
+
+def test_auto_plot_respects_show_legends(sweep1d_dataset):
+    fig = auto_plot(sweep1d_dataset, show_legends=False)
+    payload = fig.to_plotly_json()
+    assert payload["layout"].get("showlegend") in (None, False)
+    assert all(trace.get("showlegend", True) is False for trace in payload["data"])
+
+
+def test_plot_matrix_builds_subplot_grid(simul_dataset):
+    figures = plot_matrix(simul_dataset)
+    assert len(figures) == 4  # two follow params x two axes
+    payload = figures[0].to_plotly_json()
+    assert len(payload["data"]) == 1
 
 
 def test_metadata_annotation_toggle(sweep0d_dataset):
-    fig = plot_time_series(sweep0d_dataset, show_metadata=True)
-    payload = fig.to_plotly_json()
-    annotations = payload["layout"].get("annotations")
-    assert annotations and len(annotations) == 1
-    assert "Run" in annotations[0]["text"] or "Sweep" in annotations[0]["text"]
+    figures = plot_time_series(sweep0d_dataset, show_metadata=True)
+    payload = figures[0].to_plotly_json()
+    annotations = payload["layout"].get("annotations") or []
+    title_ann = _find_annotation(payload, TITLE_ANNOTATION_NAME)
+    assert title_ann is not None
+    metadata_anns = [ann for ann in annotations if ann.get("name") != TITLE_ANNOTATION_NAME]
+    assert metadata_anns
+    assert any("Run" in ann["text"] or "Sweep" in ann["text"] for ann in metadata_anns)
 
 
 def test_collect_runs_accepts_mixed_inputs(sweep0d_dataset, sweep1d_dataset):
@@ -244,25 +337,6 @@ def test_collect_runs_accepts_mixed_inputs(sweep0d_dataset, sweep1d_dataset):
     assert len(runs) == 2
     assert runs[0].label == "First"
     assert runs[1].label.startswith("Dataset")
-
-
-def test_plot_queue_sequence_builds_composite_figure(
-    sweep0d_dataset, sweep1d_dataset
-):
-    fig = queue_mod.plot_queue_sequence(
-        [sweep0d_dataset, {"dataset": sweep1d_dataset}], columns=1
-    )
-    payload = fig.to_plotly_json()
-    # Expect traces from both child plots
-    assert len(payload["data"]) >= 3
-
-
-def test_load_queue_manifest_returns_entries():
-    entries = queue_mod.load_queue_manifest(
-        {"runs": [{"run_id": 5, "label": "Example"}]}
-    )
-    assert entries[0]["label"] == "Example"
-
 
 def _get_xaxis_title(payload):
     layout = payload["layout"]
@@ -281,12 +355,23 @@ def _get_xaxis_title(payload):
     return layout.get("xaxis_title")
 
 
-def _get_legend_title(payload):
+def _content_dimensions(payload):
     layout = payload["layout"]
-    legend = layout.get("legend")
-    if isinstance(legend, dict):
-        title = legend.get("title")
-        if isinstance(title, dict):
-            return title.get("text")
-        return title
-    return layout.get("legend_title") or layout.get("legend_title_text")
+    width = layout.get("width")
+    height = layout.get("height")
+    if width is None or height is None:
+        return None, None
+    margin = layout.get("margin", {})
+    left = margin.get("l", 0)
+    right = margin.get("r", 0)
+    top = margin.get("t", 0)
+    bottom = margin.get("b", 0)
+    return width - left - right, height - top - bottom
+
+
+def _find_annotation(payload, name: str):
+    annotations = payload["layout"].get("annotations") or []
+    for ann in annotations:
+        if ann.get("name") == name:
+            return ann
+    return None

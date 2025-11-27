@@ -14,7 +14,8 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     "typing-extensions>=4.9.0",
-    "plotly>=5.20"
+    "plotly>=5.20",
+    "kaleido>=0.2.1"
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from ._plotly import require_graph_objects
+from plotly import graph_objects as go
 from .core import MetadataError, SweepType, axis_dataset_key
 from ._shared import (
     ensure_context,
@@ -13,7 +13,24 @@ from ._shared import (
     pretty_label,
     resolve_measured_keys,
 )
-from .styles import apply_figure_size, apply_standard_layout, attach_metadata_annotation
+from .options import (
+    resolve_axis_numbers,
+    resolve_axis_titles,
+    resolve_plot_title,
+    resolve_show_legends,
+)
+from .styles import (
+    apply_figure_size,
+    apply_standard_layout,
+    attach_metadata_annotation,
+    set_figure_extent,
+    bottom_padding,
+    left_padding,
+    top_padding,
+    right_padding,
+    DEFAULT_FIG_WIDTH,
+    DEFAULT_FIG_HEIGHT,
+)
 
 
 def plot_traces(
@@ -24,13 +41,16 @@ def plot_traces(
     title: str | None = None,
     overlay_bidirectional: bool = True,
     show_metadata: bool = False,
-    size: tuple[int | float, int | float] | list[int | float] | None = None,
-) -> object:
+    size: Sequence[int | float] = (DEFAULT_FIG_WIDTH, DEFAULT_FIG_HEIGHT),
+    axis_titles: bool | dict | list | None = True,
+    axis_numbers: bool | dict | list | None = True,
+    plot_titles: bool | list | None = True,
+    show_legends: bool | Sequence[bool] | None = True,
+    start_index: int = 0,
+) -> list[object]:
     """Plot measured parameters versus the 1D sweep axis."""
 
     ctx = ensure_context(source, SweepType.SWEEP_1D)
-    go = require_graph_objects()
-    fig = figure or go.Figure()
 
     axis = ctx.metadata.axis("set")
     if axis is None:
@@ -45,8 +65,23 @@ def plot_traces(
 
     resolved = resolve_measured_keys(ctx, measured_params)
     bidirectional = bool(ctx.metadata.attributes.get("bidirectional"))
+    if figure is not None and len(resolved) != 1:
+        raise ValueError("figure can only be supplied when plotting a single parameter")
+    figures: list[object] = []
+    for fig_idx, name in enumerate(resolved):
+        fig = figure if figures == [] and figure is not None else go.Figure()
 
-    for name in resolved:
+        defaults = {"x": xaxis_label, "y": "Signal"}
+        axes = tuple(defaults.keys())
+        figure_index = start_index + fig_idx
+        axis_title_map = resolve_axis_titles(axis_titles, defaults, index=figure_index)
+        axis_numbers_map = resolve_axis_numbers(axis_numbers, axes, index=figure_index)
+        show_legend = resolve_show_legends(show_legends, index=figure_index)
+        default_title = title or f"{pretty_label(name)} vs {xaxis_label}"
+        fig_title, show_plot_title = resolve_plot_title(plot_titles, default_title, figure_index)
+        show_axis_titles = any(axis_title_map.values())
+        show_axis_numbers = any(axis_numbers_map.values())
+
         entry = get_entry(ctx.parameter_data, name)
         x = extract_axis(entry, axis_key)
         if x is None:
@@ -59,29 +94,52 @@ def plot_traces(
             if bidirectional and overlay_bidirectional
             else [(x, y)]
         )
-        for idx, (seg_x, seg_y) in enumerate(segments):
-            seg_name = _format_segment_label(name, idx, len(segments))
-            line_style = {"dash": "dot"} if idx == 1 else None
+        for seg_idx, (seg_x, seg_y) in enumerate(segments):
+            seg_name = _format_segment_label(name, seg_idx, len(segments))
+            line_style = {"dash": "dot"} if seg_idx == 1 else None
             trace = go.Scatter(
                 x=seg_x,
                 y=seg_y,
                 mode="lines+markers",
                 name=seg_name,
+                showlegend = show_legend,
                 line=line_style,
             )
             fig.add_trace(trace)
 
-    apply_standard_layout(
-        fig,
-        title=title or _default_title(axis),
-        xaxis_title=xaxis_label,
-        yaxis_title="Signal",
-        legend_title="Traces",
-    )
-    apply_figure_size(fig, size=size)
-    if show_metadata:
-        attach_metadata_annotation(fig, ctx)
-    return fig
+        apply_figure_size(fig, size=size)
+        apply_standard_layout(
+            fig,
+            title=fig_title,
+            xaxis_title=axis_title_map.get("x"),
+            yaxis_title=axis_title_map.get("y"),
+            legend_title=None,
+            show_axis_titles=show_axis_titles,
+            show_axis_numbers=show_axis_numbers,
+            show_plot_title=show_plot_title,
+            xaxis_numbers=axis_numbers_map.get("x", True),
+            yaxis_numbers=axis_numbers_map.get("y", True),
+            show_legend=show_legend,
+        )
+        if show_metadata:
+            attach_metadata_annotation(fig, ctx)
+        x_has_title = bool(axis_title_map.get("x"))
+        x_has_numbers = axis_numbers_map.get("x", True)
+        y_has_title = bool(axis_title_map.get("y"))
+        y_has_numbers = axis_numbers_map.get("y", True)
+        legend_pad = getattr(fig, "_legend_padding", 0.0)
+        top_pad = top_padding(show_plot_title and bool(fig_title)) + legend_pad
+        set_figure_extent(
+            fig,
+            pad_bottom=bottom_padding(x_has_title, x_has_numbers),
+            pad_left=left_padding(y_has_title, y_has_numbers),
+            pad_top=top_pad,
+            pad_right = right_padding()
+        )
+        figures.append(fig)
+    return figures
+
+
 def _split_bidirectional_segments(x: Sequence, y: Sequence) -> list[tuple[list, list]]:
     x_list = list(x)
     y_list = list(y)
@@ -123,8 +181,3 @@ def _axis_label(axis) -> str:
     if axis.instrument:
         return f"{axis.instrument.name} {base}"
     return base
-
-
-def _default_title(axis) -> str:
-    label = _axis_label(axis)
-    return f"Sweep of {label}"

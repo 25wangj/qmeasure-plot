@@ -1,7 +1,6 @@
 """Public API for qmeasure_plot."""
 from __future__ import annotations
 
-from .auto import auto_plot
 from .core import (
     AxisInfo,
     FollowParamInfo,
@@ -15,7 +14,8 @@ from .core import (
     as_plot_dataset,
     parse_measureit_metadata,
 )
-from .queue import QueueRun, collect_runs, load_queue_manifest, plot_queue_sequence
+from .auto import auto_plot
+from .queue import QueueRun, collect_runs, load_queue_manifest
 
 __all__ = [
     "AxisInfo",
@@ -27,11 +27,10 @@ __all__ = [
     "QueueRun",
     "SweepMetadata",
     "SweepType",
+    "auto_plot"
     "as_plot_context",
     "as_plot_dataset",
-    "auto_plot",
     "collect_runs",
     "load_queue_manifest",
     "parse_measureit_metadata",
-    "plot_queue_sequence",
 ]
